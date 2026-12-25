@@ -1,0 +1,77 @@
+name: Update Wallpaper Previews
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "thumbnails/**"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Regenerate all thumbnails"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: update-wallpaper-previews
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  build-previews:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Pillow
+        run: python -m pip install --upgrade pip pillow
+
+      - name: Detect modified wallpapers
+        if: github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000'
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+        run: |
+          git fetch --depth=1 origin "$BEFORE_SHA" || true
+          if git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
+            git diff --name-only --diff-filter=M "$BEFORE_SHA" "$AFTER_SHA" > /tmp/changed_files.txt
+          else
+            : > /tmp/changed_files.txt
+          fi
+
+      - name: Generate thumbnails and README
+        env:
+          FORCE_REGEN: ${{ inputs.force }}
+        run: |
+          ARGS=()
+          if [ "$FORCE_REGEN" = "true" ]; then
+            ARGS+=(--force)
+          elif [ -s /tmp/changed_files.txt ]; then
+            ARGS+=(--invalidate-from /tmp/changed_files.txt)
+          fi
+          python .github/scripts/generate_preview.py "${ARGS[@]}"
+
+      - name: Commit and push previews
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add README.md thumbnails
+          if git diff --cached --quiet; then
+            echo "No preview changes to commit."
+            exit 0
+          fi
+          git commit -m "chore: update wallpaper previews [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
